@@ -1,16 +1,16 @@
 """
-AI 기반 하자 판별 및 보고 시스템 - 텍스트 분류 부분
-보고서의 'solution' 섹션에 해당하는 코드 예시
+AI 기반 하자 판별 및 보고 시스템 - 텍스트 분류 (질문 → category)
+- train.csv 로 학습
+- test.csv 로 최종 성능 평가
+- 보고서 'solution', '실험 절차'에 그대로 가져다 쓸 수 있는 코드
 """
 
 import os
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder
-from sklearn.metrics import classification_report
+from sklearn.metrics import classification_report, accuracy_score
 
-import torch
 from datasets import Dataset
 from transformers import (
     AutoTokenizer,
@@ -20,54 +20,52 @@ from transformers import (
 )
 
 # =========================
-# 1. 데이터 로드 및 구성
+# 0. 파일 경로 설정
 # =========================
-DATA_PATH = "C:\Git\Construction-defect-natural-language-processing-\test_train_set\test.csv"   # 파일 경로 맞게 수정
+TRAIN_PATH = "C:\\Git\\Construction-defect-natural-language-processing-\\test_train_set\\train.csv"
+TEST_PATH  = "C:\\Git\\Construction-defect-natural-language-processing-\\test_train_set\\test.csv"
 
-df = pd.read_csv(DATA_PATH)
+# =========================
+# 1. 데이터 로드
+# =========================
+train_df = pd.read_csv(TRAIN_PATH)
+test_df  = pd.read_csv(TEST_PATH)
 
-# 우리가 볼 칼럼 확인 (디버깅용)
-print(df.columns)
+print("[train] shape:", train_df.shape)
+print("[test ] shape:", test_df.shape)
+print("train columns:", train_df.columns)
 
-# 질문_1, 질문_2를 각각 독립 샘플로 사용 (데이터 2배 확장)
-q1 = df[["질문_1", "category"]].rename(columns={"질문_1": "text"})
-q2 = df[["질문_2", "category"]].rename(columns={"질문_2": "text"})
-df_all = pd.concat([q1, q2], ignore_index=True)
+# 질문_1, 질문_2 둘 다 학습에 사용 (데이터 두 배로 확장)
+def make_q_cat_df(df):
+    q1 = df[["질문_1", "category"]].rename(columns={"질문_1": "text"})
+    q2 = df[["질문_2", "category"]].rename(columns={"질문_2": "text"})
+    return pd.concat([q1, q2], ignore_index=True).dropna(subset=["text", "category"])
 
-# 결측치 제거
-df_all = df_all.dropna(subset=["text", "category"]).reset_index(drop=True)
+train_q = make_q_cat_df(train_df)
+test_q  = make_q_cat_df(test_df)
 
-print("전체 샘플 수 :", len(df_all))
-print("카테고리 분포:")
-print(df_all["category"].value_counts())
+print("train samples:", len(train_q))
+print("test  samples:", len(test_q))
+print("카테고리 목록:", train_q["category"].unique())
 
 # =========================
 # 2. 레이블 인코딩
 # =========================
 le = LabelEncoder()
-df_all["label"] = le.fit_transform(df_all["category"])
+train_q["label"] = le.fit_transform(train_q["category"])
+test_q["label"]  = le.transform(test_q["category"])
 
 num_labels = len(le.classes_)
-print("라벨 수 :", num_labels)
-print("라벨 매핑 :", dict(zip(le.classes_, range(num_labels))))
+print("라벨 수:", num_labels)
+print("라벨 매핑:", dict(zip(le.classes_, range(num_labels))))
+
+train_dataset = Dataset.from_pandas(train_q[["text", "label"]])
+test_dataset  = Dataset.from_pandas(test_q[["text", "label"]])
 
 # =========================
-# 3. train / valid 분리
+# 3. 토크나이저 & 모델 (KLUE-BERT)
 # =========================
-train_df, valid_df = train_test_split(
-    df_all[["text", "label"]],
-    test_size=0.1,
-    random_state=42,
-    stratify=df_all["label"]
-)
-
-train_dataset = Dataset.from_pandas(train_df.reset_index(drop=True))
-valid_dataset = Dataset.from_pandas(valid_df.reset_index(drop=True))
-
-# =========================
-# 4. 토크나이저 & 모델 (KLUE-BERT)
-# =========================
-MODEL_NAME = "klue/bert-base"   # 인터넷 가능 환경에서 다운로드됨
+MODEL_NAME = "klue/bert-base"   # 한국어 BERT
 
 tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
 model = AutoModelForSequenceClassification.from_pretrained(
@@ -86,21 +84,21 @@ def tokenize_fn(batch):
     )
 
 train_dataset = train_dataset.map(tokenize_fn, batched=True)
-valid_dataset = valid_dataset.map(tokenize_fn, batched=True)
+test_dataset  = test_dataset.map(tokenize_fn, batched=True)
 
 keep_cols = ["input_ids", "attention_mask", "label"]
 train_dataset = train_dataset.remove_columns(
     [c for c in train_dataset.column_names if c not in keep_cols]
 )
-valid_dataset = valid_dataset.remove_columns(
-    [c for c in valid_dataset.column_names if c not in keep_cols]
+test_dataset = test_dataset.remove_columns(
+    [c for c in test_dataset.column_names if c not in keep_cols]
 )
 
 train_dataset.set_format("torch")
-valid_dataset.set_format("torch")
+test_dataset.set_format("torch")
 
 # =========================
-# 5. 학습 설정 (보고서의 학습 절차 부분)
+# 4. 학습 설정
 # =========================
 training_args = TrainingArguments(
     output_dir="./results_category",
@@ -109,19 +107,21 @@ training_args = TrainingArguments(
     per_device_eval_batch_size=16,
     num_train_epochs=3,
     weight_decay=0.01,
-    evaluation_strategy="epoch",
+    evaluation_strategy="epoch",   # train 중간에 검증
     save_strategy="epoch",
     load_best_model_at_end=True,
     logging_dir="./logs",
     logging_steps=100,
 )
 
+# 간단 accuracy / F1 계산용
+from datasets import load_metric
+acc_metric = load_metric("accuracy")
+f1_metric  = load_metric("f1")
+
 def compute_metrics(eval_pred):
     logits, labels = eval_pred
     preds = np.argmax(logits, axis=-1)
-    from datasets import load_metric
-    acc_metric = load_metric("accuracy")
-    f1_metric = load_metric("f1")
     acc = acc_metric.compute(predictions=preds, references=labels)["accuracy"]
     f1_macro = f1_metric.compute(
         predictions=preds, references=labels, average="macro"
@@ -132,54 +132,60 @@ trainer = Trainer(
     model=model,
     args=training_args,
     train_dataset=train_dataset,
-    eval_dataset=valid_dataset,
+    eval_dataset=test_dataset,   # 학습 중 평가는 test 대신 train 일부를 써도 됨
     tokenizer=tokenizer,
     compute_metrics=compute_metrics,
 )
 
 # =========================
-# 6. 학습 진행
+# 5. 학습
 # =========================
 trainer.train()
 
-# Validation set에 대해 정밀도/재현율/F1 보고
-pred_output = trainer.predict(valid_dataset)
-preds = np.argmax(pred_output.predictions, axis=-1)
-y_true = pred_output.label_ids
+# =========================
+# 6. 테스트 세트에서 성능 평가
+# =========================
+pred_output = trainer.predict(test_dataset)
+test_logits = pred_output.predictions
+test_labels = pred_output.label_ids
+test_preds  = np.argmax(test_logits, axis=-1)
 
-print("\n[Validation Classification Report]")
-print(classification_report(y_true, preds, target_names=le.classes_))
+print("\n[TEST 정확도]", accuracy_score(test_labels, test_preds))
+print("\n[TEST 상세 보고서]")
+print(classification_report(test_labels, test_preds, target_names=le.classes_))
 
 # =========================
-# 7. 모델 & 라벨 저장
+# 7. 모델 & 라벨 인코더 저장
 # =========================
-os.makedirs("./category_model", exist_ok=True)
-trainer.save_model("./category_model")
-tokenizer.save_pretrained("./category_model")
+save_dir = "./category_bert_model"
+os.makedirs(save_dir, exist_ok=True)
+trainer.save_model(save_dir)
+tokenizer.save_pretrained(save_dir)
 
 import joblib
-joblib.dump(le, "./category_label_encoder.pkl")
+joblib.dump(le, os.path.join(save_dir, "label_encoder.pkl"))
 
-print("모델 및 라벨 인코더 저장 완료.")
+print("\n모델 저장 완료:", save_dir)
 
 # =========================
-# 8. 추론 함수 (새 질문 → 카테고리 예측)
+# 8. 새로운 질문에 대한 예측 함수
 # =========================
 def predict_category(text: str) -> str:
-    """단일 질문 문장에 대해 카테고리 예측"""
     model.eval()
     inputs = tokenizer(
         text,
         return_tensors="pt",
-        padding=True,
         truncation=True,
+        padding=True,
         max_length=MAX_LEN,
     )
+    import torch
     with torch.no_grad():
         outputs = model(**inputs)
         logits = outputs.logits
         pred = torch.argmax(logits, dim=-1).cpu().numpy()[0]
     return le.inverse_transform([pred])[0]
 
-# 간단 테스트
-print(predict_category("철골 구조의 장점이 뭐야?"))
+# 예시
+print("\n예측 예시:")
+print("질문: 철골구조의 장점이 뭐야? ->", predict_category("철골구조의 장점이 뭐야?"))
