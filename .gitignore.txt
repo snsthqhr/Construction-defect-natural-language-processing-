@@ -1,0 +1,28 @@
+# Python venv
+venv/
+.env/
+env/
+*.pyc
+__pycache__/
+
+# HuggingFace model outputs
+outputs_defect_nlp/
+results/
+checkpoints/
+*.bin
+*.safetensors
+*.pt
+*.ckpt
+
+# OS / temp files
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Excel/CSV temporary
+~$*.xlsx
+
+# VSCode
+.vscode/
